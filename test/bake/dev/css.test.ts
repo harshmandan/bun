@@ -473,6 +473,36 @@ for (const [file, asText, asStylesheet] of [
     },
   });
 }
+devTest("a saved script stays a module when its import asks for a stylesheet", {
+  files: {
+    "index.html": emptyHtmlFile({ scripts: ["index.ts"] }),
+    "index.ts": `
+      import "./theme.txt" with { type: "js" };
+      console.log("first");
+    `,
+    "theme.txt": `/* first */`,
+  },
+  async test(dev) {
+    await using c = await dev.client("/");
+    await c.expectMessage("first");
+    await c.expectReload(async () => {
+      await dev.write(
+        "index.ts",
+        `
+          import "./theme.txt" with { type: "css" };
+          console.log("second");
+        `,
+      );
+    });
+    await c.expectMessage("second");
+
+    // The save of a script bundles no file that imports it. index.ts has the code for an import of a module.
+    await c.expectReload(async () => {
+      await dev.write("theme.txt", `/* second */`);
+    });
+    await c.expectMessage("second");
+  },
+});
 devTest("a stylesheet with another extension stays one when a stylesheet that it imports is deleted", {
   files: {
     "index.html": emptyHtmlFile({

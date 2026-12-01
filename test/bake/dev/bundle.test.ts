@@ -1707,14 +1707,16 @@ devTest("a module whose two imports of a file ask for two loaders keeps one modu
     "src/index.ts": `
       import text from "./data.json" with { type: "text" };
       import data from "~/src/data.json";
-      console.log("0 " + typeof text + " " + typeof data);
+      import { other } from "./other.ts";
+      console.log("0 " + typeof text + " " + typeof data + " " + other);
     `,
+    "src/other.ts": `export const other = "no import";`,
     "src/data.json": `{"a":1}`,
   },
   htmlFiles: ["index.html"],
   async test(dev) {
     await using c = await dev.client("/");
-    await c.expectMessage("0 string string");
+    await c.expectMessage("0 string string no import");
     const seen: string[] = [];
     for (const marker of ["1", "2", "3", "4"]) {
       await c.expectReload(async () => {
@@ -1730,7 +1732,19 @@ devTest("a module whose two imports of a file ask for two loaders keeps one modu
       }
     }
     // The import with the type used to make its module again at every second save.
-    expect(seen).toEqual(Array(5).fill("object object"));
+    expect(seen).toEqual(Array(5).fill("object object no import"));
+
+    // The two imports do not agree, so an import of another module that asks for the text agrees with neither.
+    await c.expectReload(async () => {
+      await dev.write(
+        "src/other.ts",
+        `
+          import text from "./data.json" with { type: "text" };
+          export const other = typeof text;
+        `,
+      );
+    });
+    await c.expectMessage("4 object object object");
   },
 });
 devTest("an accepted hot update keeps the text loader of a saved file", {
