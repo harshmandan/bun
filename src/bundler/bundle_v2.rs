@@ -5613,6 +5613,17 @@ pub mod bv2_impl {
         only_records.is_none_or(|only| only.binary_search(&(record_index as u32)).is_ok())
     }
 
+    /// Whether one of `records`, which the pass resolved before, is an import of the module at `path`.
+    fn has_import_of(records: &[ImportRecord<'_>], path: &Fs::Path<'_>) -> bool {
+        use bun_ast::ImportRecordFlags as Flags;
+        records.iter().any(|record| {
+            record.path.text == path.text
+                && !record
+                    .flags
+                    .intersects(Flags::IS_UNUSED | Flags::WAS_UNRESOLVED | Flags::IS_EXTERNAL)
+        })
+    }
+
     impl<'a> BundleV2<'a> {
         /// Resolve all unresolved import records for a module, or only `ctx.only_records`.
         /// Skips records that are already resolved (valid source_index), unused, or internal.
@@ -6230,14 +6241,8 @@ pub mod bv2_impl {
                                 dev_server.is_file_cached(path.text, bake_graph, request)
                             // The first import of a module in a file decides its loader, as it does for a new module.
                             && (entry.exact
-                                || ctx.records_before.iter().chain(&*earlier_records).any(|earlier| {
-                                    earlier.path.text == path.text
-                                        && !earlier.flags.intersects(
-                                            bun_ast::ImportRecordFlags::IS_UNUSED
-                                                | bun_ast::ImportRecordFlags::WAS_UNRESOLVED
-                                                | bun_ast::ImportRecordFlags::IS_EXTERNAL,
-                                        )
-                                })
+                                || has_import_of(ctx.records_before, path)
+                                || has_import_of(earlier_records, path)
                                 || !dev_server.bundle_again_for_import(
                                     path.text,
                                     bake_graph,
@@ -6250,8 +6255,8 @@ pub mod bv2_impl {
                                 path.text,
                             )
                             .into_portable();
-                            // A cached JSON or text module is also an `Asset`, but it has no asset URL. Neither has the
-                            // current version of a file that another import keeps a module.
+                            // A cached JSON or text module is also an `Asset`, but it has no asset URL. A module that was
+                            // made with another loader than this link asks for can have the URL of an older copy.
                             if loader == Loader::Html
                                 && entry.kind == bake_types::CacheKind::Asset
                                 && entry.exact

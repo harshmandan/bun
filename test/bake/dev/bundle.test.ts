@@ -2321,14 +2321,36 @@ devTest("a file that the browser imports as text and the server as a module keep
       import { x } from "../shared.ts";
       export default () => "x:" + x;
     `,
+    "routes/third.ts": `
+      import { x } from "../shared.ts";
+      export default () => "x:" + x;
+    `,
   },
   async test(dev) {
     await dev.fetch("/").expect.toInclude("<p>x:1</p>");
     await dev.write("shared.ts", `export const x = 2;`);
     // The browser bundle of a route is built on its first request, so /second shows the browser graph after the save.
     await dev.fetch("/second").expect.toInclude("<p>x:2</p>");
-    await using c = await dev.client("/second");
-    await c.expectMessage("export const x = 2;");
+    {
+      await using c = await dev.client("/second");
+      await c.expectMessage("export const x = 2;");
+    }
+
+    // The same for a batch that also saves the file with the import of the text.
+    {
+      await using batch = await dev.batchChanges();
+      await dev.write("shared.ts", `export const x = 3;`);
+      await dev.write(
+        "client.ts",
+        `
+          import text from "./shared.ts" with { type: "text" };
+          console.log(text); // saved
+        `,
+      );
+    }
+    await dev.fetch("/third").expect.toInclude("<p>x:3</p>");
+    await using c = await dev.client("/third");
+    await c.expectMessage("export const x = 3;");
   },
 });
 devTest("a framework route that another route imports as text is still bundled as the route", {
@@ -2360,6 +2382,8 @@ devTest("a framework route that another route imports as text is still bundled a
     // /early bundles routes/index.ts as a text module before the route of routes/index.ts is requested.
     await dev.fetch("/early").equals("string");
     await dev.fetch("/").equals("first");
+    // The dev server keeps one module for the file: the import of /early gets the module of the route now.
+    await dev.fetch("/early").equals("function");
     await dev.write("routes/index.ts", page("second"));
     await dev.fetch("/").equals("second");
 

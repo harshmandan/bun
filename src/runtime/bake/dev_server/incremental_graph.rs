@@ -1094,10 +1094,10 @@ impl Graphs {
         graph.has_requests |= request.is_some();
         let gop = quick_lookup.get_or_put(imported_file_index)?;
         if gop.found_existing {
-            // Ends the walk of circular `@import`s. Each css root walks on its own, because two roots
-            // of one bundle can import the same file and both need the edge.
             let ei = gop.value_ptr.edge_index;
             let edge = &mut graph.edges[ei.get() as usize];
+            // Ends the walk of circular `@import`s. Each css root walks on its own, because two roots
+            // of one bundle can import the same file and both need the edge.
             if gop.value_ptr.seen {
                 edge.mixed |= edge.request != request;
                 return Ok(EdgeAttachmentResult::Stop);
@@ -1766,8 +1766,10 @@ impl Graphs {
             if !self.is_in_use(router, edge.dependency) {
                 continue;
             }
+            if edge.mixed {
+                return None;
+            }
             match asked {
-                _ if edge.mixed => return None,
                 None => asked = Some(edge.request),
                 Some(request) if request == edge.request => {}
                 Some(_) => return None,
@@ -1797,8 +1799,9 @@ impl Graphs {
 
     /// Whether the module of `file` is made again for an import in `importer` that asks for
     /// `request`, which is not what the module was made with. The graph has one module for each
-    /// path, so the answer is no when that module is not this import's alone to choose. The import
-    /// then gets the module that is there, as every import did before `File::built`.
+    /// path, so the module stays when it is not this import's alone to choose: the file has a
+    /// role, the change is between a stylesheet and a module, or another import of the file asks
+    /// for something else. The import then gets the module that is there.
     pub(crate) fn import_changes_loader<const SIDE: Side>(
         &self,
         router: &FrameworkRouter,
