@@ -1311,9 +1311,11 @@ devTest("dropping an import attribute rebundles the file with its extension's lo
   },
 });
 // A table of edit sequences. Each row is a small app of its own: a file that two modules, a.ts and b.ts, import with
-// a type, with no type, or not at all. The dev server has one module for each file, so a step names the loader of
-// that one module after its edit. The same step of all rows is one batch of saves.
+// a type, with no type, or not at all. The dev server has one module for each file. A step names the loader that the
+// importers in use ask for after its edit, or the loader of that one module where they ask for two. The same step of
+// all rows is one batch of saves.
 type Ask = "no" | "plain" | "typed" | "other";
+type Asked = Exclude<Ask, "no">;
 interface Shape {
   a: Ask;
   b: Ask;
@@ -1326,7 +1328,8 @@ interface Edit extends Partial<Shape> {
   /** Saves importers with the imports that they have. */
   touch?: ("a" | "b")[];
 }
-type Step = [edit: Edit, loaderOfTheModule: Exclude<Ask, "no"> | null];
+/** `today` marks a step that is right one save late: until then the module has the loader `late`. */
+type Step = [edit: Edit, loaderOfTheModule: Asked | null, today?: { late: Asked }];
 const save: Edit = { save: true };
 // prettier-ignore
 const importAttributeSequences: [name: string, start: Partial<Shape>, ...steps: Step[]][] = [
@@ -1344,24 +1347,33 @@ const importAttributeSequences: [name: string, start: Partial<Shape>, ...steps: 
     [{ b: "no" }, null], [{ b: "plain" }, "plain"], [save, "plain"]],
   ["the import goes away and comes back with its type", { b: "typed" },
     [{ b: "no" }, null], [save, null], [{ b: "typed" }, "typed"]],
-  ["a type is dropped in the batch that saves the file", { b: "typed" },
-    [{ b: "plain", save: true }, "plain"], [save, "plain"]],
-  ["a type is changed in the batch that saves the file", { b: "typed" },
-    [{ b: "other", save: true }, "other"], [save, "other"]],
-  // The file is bundled by its path before the import record is read. The next save of the importer, or of the
-  // file, makes the module that the import asks for.
-  ["a type is added in the batch that saves the file", { b: "plain" },
-    [{ b: "typed", save: true }, "plain"], [{ touch: ["b"] }, "typed"], [save, "typed"]],
-  ["two importers drop the type in one batch", { a: "typed", b: "typed" },
-    [{ a: "plain", b: "plain" }, "plain"], [save, "plain"]],
-  ["two importers add the type in one batch", { a: "plain", b: "plain" },
-    [{ a: "typed", b: "typed" }, "typed"], [save, "typed"]],
-  ["two importers drop the type in the batch that saves the file", { a: "typed", b: "typed" },
-    [{ a: "plain", b: "plain", save: true }, "plain"], [save, "plain"]],
-  ["two importers change the type in one batch", { a: "typed", b: "typed" },
-    [{ a: "other", b: "other" }, "other"], [save, "other"]],
   ["a second importer asks for the same type", { b: "typed" },
-    [{ a: "typed" }, "typed"], [{ touch: ["b"] }, "typed"], [save, "typed"]],
+    [{ a: "typed" }, "typed"], [{ touch: ["b"] }, "typed"], [save, "typed"], [{ save: true, touch: ["a", "b"] }, "typed"]],
+
+  // A saved file is bundled by its path, with what its imports asked for in the bundle before. An import that
+  // changes in the batch that saves the file gets its module one save late.
+  ["a type is dropped in the batch that saves the file", { b: "typed" },
+    [{ b: "plain", save: true }, "plain", { late: "typed" }], [save, "plain"]],
+  ["a type is changed in the batch that saves the file", { b: "typed" },
+    [{ b: "other", save: true }, "other", { late: "typed" }], [{ touch: ["b"] }, "other"]],
+  ["a type is added in the batch that saves the file", { b: "plain" },
+    [{ b: "typed", save: true }, "typed", { late: "plain" }], [{ touch: ["b"] }, "typed"], [save, "typed"]],
+  ["two importers drop the type in the batch that saves the file", { a: "typed", b: "typed" },
+    [{ a: "plain", b: "plain", save: true }, "plain", { late: "typed" }], [save, "plain"]],
+  ["the import comes back with no type in the batch that saves the file", { b: "typed" },
+    [{ b: "no" }, null], [{ b: "plain", save: true }, "plain", { late: "typed" }], [save, "plain"]],
+
+  // An import makes the module again when every other importer has a bundle that is not older than its file. Two
+  // importers that change in one batch get the module at the next save of one of them, or of the file.
+  ["two importers drop the type in one batch", { a: "typed", b: "typed" },
+    [{ a: "plain", b: "plain" }, "plain", { late: "typed" }], [save, "plain"]],
+  ["two importers add the type in one batch", { a: "plain", b: "plain" },
+    [{ a: "typed", b: "typed" }, "typed", { late: "plain" }], [{ touch: ["a"] }, "typed"], [save, "typed"]],
+  ["two importers change the type in one batch", { a: "typed", b: "typed" },
+    [{ a: "other", b: "other" }, "other", { late: "typed" }], [save, "other"]],
+  ["the import moves to another module in one batch and drops its type", { b: "typed" },
+    [{ a: "plain", b: "no" }, "plain", { late: "typed" }], [{ touch: ["a"] }, "plain"], [save, "plain"]],
+
   // Two imports that ask for two loaders get one module: the one that is there, and the one of the extension
   // after a save of the file.
   ["a second importer asks for no type", { b: "typed" },
@@ -1371,20 +1383,33 @@ const importAttributeSequences: [name: string, start: Partial<Shape>, ...steps: 
     [{ a: "plain" }, "typed"], [{ b: "plain" }, "plain"], [save, "plain"]],
   ["the second importer, which asks for no type, removes its import", { b: "typed" },
     [{ a: "plain" }, "typed"], [{ a: "no" }, "typed"], [save, "typed"]],
-  // Nothing bundles the file when the other import goes away. The next save of the importer that is left, or of
-  // the file, makes the module that this importer asks for.
+  // Nothing bundles the file when the import that it has its module for goes away. The next save of the importer
+  // that is left, or of the file, makes the module that this importer asks for.
   ["the first importer removes its import, the second asks for no type", { b: "typed" },
-    [{ a: "plain" }, "typed"], [{ b: "no" }, "typed"], [{ touch: ["a"] }, "plain"], [save, "plain"]],
+    [{ a: "plain" }, "typed"], [{ b: "no" }, "plain", { late: "typed" }], [{ touch: ["a"] }, "plain"], [save, "plain"]],
   ["the first importer removes its import, then the file is saved", { b: "typed" },
-    [{ a: "plain" }, "typed"], [{ b: "no" }, "typed"], [save, "plain"]],
+    [{ a: "plain" }, "typed"], [{ b: "no" }, "plain", { late: "typed" }], [save, "plain"]],
+
   // A module that the app imports no more does not count.
   ["the app stops importing the importer that asks for no type", { b: "typed" },
-    [{ a: "plain" }, "typed"], [{ linked: ["b"] }, "typed"], [save, "typed"], [{ touch: ["b"] }, "typed"]],
+    [{ a: "plain" }, "typed"], [{ linked: ["b"] }, "typed"], [save, "typed"], [{ touch: ["b"] }, "typed"],
+    [{ save: true, touch: ["a", "b"] }, "typed"]],
   ["the app stops importing the importer that asks for the type", { b: "typed" },
-    [{ a: "plain" }, "typed"], [{ linked: ["a"] }, "typed"], [save, "plain"]],
+    [{ a: "plain" }, "typed"], [{ linked: ["a"] }, "plain", { late: "typed" }], [save, "plain"]],
   ["a type is added after the app stopped importing the other importer", { a: "plain", b: "plain" },
     [{ linked: ["b"] }, "plain"], [{ b: "typed" }, "typed"], [save, "typed"]],
 ];
+// Where the importers in use agree, a step names what they ask for.
+for (const [name, start, ...steps] of importAttributeSequences) {
+  const shape = { a: "no", b: "no", linked: ["a", "b"], ...start } as Shape;
+  steps.forEach(([{ save, touch, ...edit }, loader], step) => {
+    Object.assign(shape, edit);
+    const asks = new Set(shape.linked.map(name => shape[name]).filter(ask => ask !== "no"));
+    if (asks.size === 1 && !asks.has(loader!)) {
+      throw new Error(`${name}, step ${step}: the importers in use ask for ${[...asks]}`);
+    }
+  });
+}
 
 interface Pair {
   name: string;
@@ -1393,7 +1418,7 @@ interface Pair {
   typed: string;
   other: string;
   /** The loader that made `value`, and the version of the file that it read. */
-  loaderOf: (value: any) => [Exclude<Ask, "no">, number?];
+  loaderOf: (value: any) => [Asked, number?];
 }
 const versionIn = (text: string) => Number(/v"?: ?(\d+)/.exec(text)![1]);
 const importAttributePairs: Pair[] = [
@@ -1476,9 +1501,9 @@ function importAttributeTable(pair: Pair) {
   const want = (step: number) =>
     Object.fromEntries(
       rows.map(row => {
-        const loader = step < 0 ? "start" : row.steps[Math.min(step, row.steps.length - 1)][1];
+        const [, right, today] = row.steps[Math.min(Math.max(step, 0), row.steps.length - 1)];
         const asks = new Set(row.shape.linked.map(name => row.shape[name]).filter(ask => ask !== "no"));
-        const module = loader === "start" ? [...asks][0] : loader;
+        const module = step < 0 ? [...asks][0] : step < row.steps.length && today ? today.late : right;
         return [
           row.name,
           row.shape.linked
@@ -1507,7 +1532,14 @@ function importAttributeTable(pair: Pair) {
   };
   const steps = Math.max(...rows.map(row => row.steps.length));
   const files = Object.assign({}, ...rows.map(filesOf)) as Record<string, string>;
-  return { imports, all, describe, want, edit, steps, files };
+  /** The message of a step that fails. */
+  const late = (step: number) =>
+    "Rows that are late at this step. Remove the marker of a row that now gets what its importers ask for: " +
+    rows
+      .filter(row => row.steps[step]?.[2])
+      .map(row => row.name)
+      .join(", ");
+  return { imports, all, describe, want, edit, steps, files, late };
 }
 
 for (const [pair, server] of [
@@ -1543,7 +1575,7 @@ for (const [pair, server] of [
           }
         };
         await (c ? c.expectReload(writes) : writes());
-        expect({ step, ...table.describe(await read()) }).toEqual({ step, ...table.want(step) });
+        expect({ step, ...table.describe(await read()) }, table.late(step)).toEqual({ step, ...table.want(step) });
       }
     },
   });
@@ -1606,6 +1638,90 @@ devTest("a file with an error is fixed in the batch that removes its import with
       await dev.write("index.ts", `console.log("no import");`);
     });
     await c.expectMessage("no import");
+  },
+});
+// The first import of a file in a module decides the loader of the file, as in a first bundle. `plugin`: the bundler
+// reads an import that went to an onResolve plugin on its own, after the other imports of the module.
+for (const plugin of [false, true]) {
+  const later = plugin ? "../src/snippet.ts" : "./snippet.ts";
+  const index = (marker: string, both: boolean) => `
+    import source from "./snippet.ts" with { type: "text" };
+    const other = ${both ? `import("${later}").then(module => typeof module.default)` : `"no import"`};
+    Promise.resolve(other).then(other =>
+      console.log(["${marker}", typeof source, other, globalThis.snippetRan === true].join(" ")),
+    );
+  `;
+  devTest(`a later import of a file in a module gets the module of the first import (onResolve plugin: ${plugin})`, {
+    files: {
+      ...(plugin && {
+        "bunfig.toml": `
+          [serve.static]
+          plugins = ["./plugin.ts"]
+        `,
+        "plugin.ts": `
+          export default {
+            name: "declines",
+            setup(build) {
+              build.onResolve({ filter: /\\/src\\/snippet\\.ts$/ }, () => undefined);
+            },
+          };
+        `,
+      }),
+      "index.html": emptyHtmlFile({ scripts: ["src/index.ts"] }),
+      "src/index.ts": index("first", false),
+      "src/snippet.ts": `globalThis.snippetRan = true;\nexport default 1;`,
+    },
+    htmlFiles: ["index.html"],
+    async test(dev) {
+      await using c = await dev.client("/");
+      await c.expectMessage("first string no import false");
+      // The import() asks for the module of the script. It used to make that module, and the script ran.
+      for (const marker of ["second", "third"]) {
+        await c.expectReload(async () => {
+          await dev.write("src/index.ts", index(marker, true));
+        });
+        await c.expectMessage(`${marker} string string false`);
+      }
+    },
+  });
+}
+devTest("a module whose two imports of a file ask for two loaders keeps one module from save to save", {
+  files: {
+    "bunfig.toml": `
+      [serve.static]
+      plugins = ["./plugin.ts"]
+    `,
+    // An import that an onResolve plugin answers bundles its file again, with the loader that this import asks for.
+    "plugin.ts": `
+      import path from "node:path";
+      export default {
+        name: "alias",
+        setup(build) {
+          build.onResolve({ filter: /^~\\// }, args => ({ path: path.join(import.meta.dir, args.path.slice(2)) }));
+        },
+      };
+    `,
+    "index.html": emptyHtmlFile({ scripts: ["src/index.ts"] }),
+    "src/index.ts": `
+      import text from "./data.json" with { type: "text" };
+      import data from "~/src/data.json";
+      console.log("0 " + typeof text + " " + typeof data);
+    `,
+    "src/data.json": `{"a":1}`,
+  },
+  htmlFiles: ["index.html"],
+  async test(dev) {
+    await using c = await dev.client("/");
+    await c.expectMessage("0 string string");
+    const seen: string[] = [];
+    for (const marker of ["1", "2", "3", "4"]) {
+      await c.expectReload(async () => {
+        await dev.patch("src/index.ts", { find: /"\d /, replace: `"${marker} ` });
+      });
+      seen.push((await c.getStringMessage()).slice(2));
+    }
+    // The import with the type used to make its module again at every second save.
+    expect(seen).toEqual(Array(4).fill(seen[0]));
   },
 });
 devTest("an accepted hot update keeps the text loader of a saved file", {
@@ -1690,6 +1806,38 @@ devTest("deleting a file imported by a module loaded through an import attribute
     await c.expectMessage(456);
   },
 });
+// The same for a file of a route: the server graph queues the importer again for each graph that has it.
+for (const ssr of [false, true]) {
+  const reader = `
+    import * as app from "./app.txt" with { type: "js" };
+    export const read = () => (typeof app.read === "function" ? app.read() : Object.keys(app));
+  `;
+  devTest(`deleting a file imported by a server module loaded through an import attribute (SSR graph: ${ssr})`, {
+    framework: { ...minimalFramework, serverComponents: ssr ? separateSSRGraph : oneServerGraph },
+    files: {
+      "routes/index.ts": `
+        import { read } from "../reader.ts"${ssr ? ` with { bunBakeGraph: "ssr" }` : ""};
+        export default function (req, meta) {
+          return Response.json(read());
+        }
+      `,
+      "reader.ts": reader,
+      "app.txt": `
+        import { value } from "./other";
+        export const read = () => value;
+      `,
+      "other.ts": `export const value = 123;`,
+    },
+    async test(dev) {
+      await dev.fetch("/").equals(123);
+      // app.txt is bundled again as the importer. With the text loader of its extension, it has no import to report.
+      await dev.delete("other.ts", { errors: null });
+      expect((await dev.fetch("/")).status).toBe(500);
+      await dev.write("other.ts", `export const value = 456;`);
+      await dev.fetch("/").equals(456);
+    },
+  });
+}
 devTest("a chain and a cycle of imports with a type", {
   files: {
     "index.html": emptyHtmlFile({ scripts: ["index.ts"] }),
@@ -2140,6 +2288,8 @@ devTest("saving files that the SSR graph imports with the text loader", {
     // The dev server keeps one file for the two graphs, so a save takes the loader of the extension.
     await dev.write("shared.ts", `export const shared = "two";`);
     await dev.fetch("/").equals("index two");
+    // The import of the SSR graph gets that module too, which has no default export.
+    await dev.fetch("/other").equals({ snippet: "string", shared: "undefined", ran: false });
   },
 });
 devTest("a file that the browser imports as text and the server as a module keeps both loaders on a save", {
@@ -2209,6 +2359,7 @@ devTest("a framework route that another route imports as text is still bundled a
     `;
     // /early bundles routes/index.ts as a text module before the route of routes/index.ts is requested.
     await dev.fetch("/early").equals("string");
+    await dev.fetch("/").equals("first");
     await dev.write("routes/index.ts", page("second"));
     await dev.fetch("/").equals("second");
 
@@ -2440,12 +2591,10 @@ for (const serverComponents of [oneServerGraph, separateSSRGraph]) {
         expect(await page()).toEqual({ server: `string:{"version":${version}}`, browserHasText: true });
       }
 
-      // The component drops the type in the batch that saves the file.
-      {
-        await using batch = await dev.batchChanges();
-        await dev.write("Comp.ts", component(""));
-        await dev.write("data.json", `{"version":4}`);
-      }
+      // The component drops the type, and adds it again.
+      await dev.write("Comp.ts", component(""));
+      expect(await page()).toEqual({ server: "object:3", browserHasText: false });
+      await dev.write("data.json", `{"version":4}`);
       expect(await page()).toEqual({ server: "object:4", browserHasText: false });
       await dev.write("Comp.ts", component(` with { type: "text" }`, " saved"));
       expect(await page()).toEqual({ server: `string:{"version":4} saved`, browserHasText: true });

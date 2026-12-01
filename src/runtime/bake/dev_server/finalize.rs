@@ -67,12 +67,25 @@ impl<'a> HotUpdateContext<'a> {
         &mut self.resolved_index_cache[start..][..len][i.get() as usize]
     }
 
-    /// What the module of a source of this bundle was made with.
-    pub(crate) fn built(&self, index: bun_ast::Index) -> incremental_graph::Built {
-        incremental_graph::Built::from_input_file(
-            self.input_flags[index.get() as usize],
-            self.loaders[index.get() as usize],
-        )
+    /// What the module of a source of this bundle was made with. `of_path` gives the loader of a
+    /// path in the graph of the source.
+    pub(crate) fn built(
+        &self,
+        index: bun_ast::Index,
+        of_path: &bun_ast::LoaderHashTable,
+    ) -> incremental_graph::Built {
+        use bun_resolver::fs::PathResolverExt as _;
+        use incremental_graph::Built;
+        let i = index.get() as usize;
+        if self.input_flags[i].contains(bundler::Graph::InputFileFlags::IS_LOADED_BY_PLUGIN) {
+            return Built::ByPlugin;
+        }
+        let (path, loader) = (&self.sources[i].path, self.loaders[i]);
+        if !path.is_file() || path.loader(of_path).unwrap_or(Loader::File) == loader {
+            Built::OfPath
+        } else {
+            Built::Asked(loader)
+        }
     }
 }
 
@@ -306,8 +319,6 @@ fn finalize_bundle_inner(
     };
 
     let quoted_source_contents = result.linker_graph.files.items_quoted_source_contents();
-    // Both passes set it: a file that starts or stops being a stylesheet, and an edge that comes or goes.
-    dev.graphs.incremental_result.had_adjusted_edges = false;
     // Pass 1, update the graph's nodes, resolving every bundler source
     // index into its `IncrementalGraph(...).FileIndex`
     let js_chunk = &chunks[0];
@@ -445,8 +456,7 @@ fn finalize_bundle_inner(
                 .restore_failed_css_root(file_index, hash(entry_key));
             // This lets a server route's trace reach the failed client file.
             if metadata.imported_on_server {
-                dev.graphs.incremental_result.had_adjusted_edges |= dev
-                    .graphs
+                dev.graphs
                     .server
                     .insert_css_file_on_server(&mut ctx, index, entry_key)?;
             }
@@ -504,8 +514,7 @@ fn finalize_bundle_inner(
         // If imported on server, there needs to be a server-side file entry
         // so that edges can be attached.
         if metadata.imported_on_server {
-            dev.graphs.incremental_result.had_adjusted_edges |= dev
-                .graphs
+            dev.graphs
                 .server
                 .insert_css_file_on_server(&mut ctx, index, key)?;
         }
@@ -583,6 +592,8 @@ fn finalize_bundle_inner(
         0
     })?;
     ctx.server_seen_bit_set = DynamicBitSet::init_empty(dev.graphs.server.bundled_files.len())?;
+
+    dev.graphs.incremental_result.had_adjusted_edges = false;
 
     dev.prepare_and_log_resolution_failures()?;
     dev.report_html_routes_without_html()?;
@@ -907,8 +918,8 @@ fn finalize_bundle_inner(
             }
             w_int!(i32, i32::try_from(i).expect("int cast"));
 
-            // The list of CSS files is the same when no edge changed and no
-            // file started or stopped being a stylesheet.
+            // If no edges were changed, then it is impossible to
+            // change the list of CSS files.
             if had_adjusted_edges {
                 ctx.gts.clear();
                 dev.graphs.client.current_css_files.clear();

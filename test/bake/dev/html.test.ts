@@ -220,6 +220,47 @@ devTest("a json file that one page links and a script of another page imports st
     }
   },
 });
+const pageWithHead = (head: string) => `
+  <!DOCTYPE html><html><head>${head}</head><body>
+  <script type="module" src="index.ts"></script>
+  </body></html>
+`;
+devTest("a link to a file that a script imports as text does not serve an older copy of the file", {
+  files: {
+    "index.html": pageWithHead(""),
+    "index.ts": `
+      import url from "./logo.svg";
+      console.log(url);
+    `,
+    "logo.svg": `<svg><!-- first --></svg>`,
+  },
+  async test(dev) {
+    // What the icon link of the served page serves.
+    const icon = async () => {
+      const html = await (await dev.fetch("/")).text();
+      const href = html.match(/<link rel="icon" href="([^"]*)">/)?.[1];
+      return href === undefined ? "no link" : await (await dev.fetch(href)).text();
+    };
+    // The first bundle copies logo.svg for the url that the script imports. The script then asks for its text.
+    await dev.fetch("/").expect.toInclude("<script");
+    await dev.write(
+      "index.ts",
+      `
+        import text from "./logo.svg" with { type: "text" };
+        console.log(text);
+      `,
+    );
+    await dev.write("logo.svg", `<svg><!-- second --></svg>`);
+
+    // The link asks for a copy of the file. The dev server keeps one module for the file, which is its text, and
+    // the copy of the first bundle is still there.
+    await dev.write("index.html", pageWithHead(`<link rel="icon" href="./logo.svg">`));
+    expect(await icon()).toBe("no link");
+    // The two imports ask for two loaders, so a save of the file takes the loader of its extension.
+    await dev.write("logo.svg", `<svg><!-- third --></svg>`);
+    expect(await icon()).toBe(`<svg><!-- third --></svg>`);
+  },
+});
 devTest("import then create", {
   files: {
     "index.html": `

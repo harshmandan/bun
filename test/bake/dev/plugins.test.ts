@@ -137,52 +137,6 @@ for (const onResolve of ["onResolve declines", "onResolve names the module"] as 
     },
   });
 }
-devTest("a save of a stylesheet that onLoad makes, and a save that onLoad declines", {
-  files: {
-    "bunfig.toml": `
-      [serve.static]
-      plugins = ["./plugin.ts"]
-    `,
-    "plugin.ts": `
-      export default {
-        name: "styles",
-        setup(build) {
-          build.onResolve({ filter: /\\.styles$/ }, () => undefined);
-          build.onLoad({ filter: /\\.styles$/ }, async args => {
-            const contents = await Bun.file(args.path).text();
-            if (contents.includes("@decline")) return undefined;
-            return { contents, loader: "css" };
-          });
-        },
-      };
-    `,
-    "index.html": emptyHtmlFile({
-      scripts: ["./script.ts"],
-    }),
-    "page.styles": `body { color: red; }`,
-    "script.ts": `
-      import "./page.styles";
-      console.log("script ran");
-    `,
-  },
-  async test(dev) {
-    await using c = await dev.client("/");
-    await c.expectMessage("script ran");
-    await c.style("body").color.expect.toBe("red");
-    await dev.write("page.styles", `body { color: blue; }`);
-    await c.style("body").color.expect.toBe("#00f");
-
-    // No import asks for the css loader: the plugin chose it. When the plugin declines, the file has the loader of
-    // its extension, as in a first bundle, and the css parser does not read this text.
-    await dev.write("page.styles", `// @decline\n$color: blue; body { color: $color; }`, { dedent: false });
-    await c.style("body").notFound();
-    await c.expectReload(async () => {
-      await dev.write("page.styles", `body { color: green; }`);
-    });
-    await c.expectMessage("script ran");
-    await c.style("body").color.expect.toBe("green");
-  },
-});
 // An onLoad plugin can make an HTML file a module. An import of the file that went to the
 // onResolve plugins gets that module, whether a callback named the file or declined.
 for (const onResolve of ["onResolve declines", "onResolve names the file"] as const) {

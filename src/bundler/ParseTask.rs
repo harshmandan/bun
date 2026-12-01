@@ -103,8 +103,6 @@ pub struct ParseTask<'a> {
     pub(crate) is_entry_point: bool,
     /// The import of this HTML file waits for the onLoad plugins: see `BundleV2::html_import_after_on_load`.
     pub(crate) on_load_decides_html_import: bool,
-    /// See `InputFileFlags::LOADER_WAS_ASKED_FOR`.
-    pub(crate) loader_was_asked_for: bool,
 }
 
 pub enum ParseTaskStage<'a> {
@@ -288,7 +286,6 @@ impl<'a> ParseTask<'a> {
             stage: ParseTaskStage::NeedsSourceCode,
             is_entry_point: false,
             on_load_decides_html_import: false,
-            loader_was_asked_for: false,
         }
     }
 
@@ -330,7 +327,6 @@ impl Default for ParseTask<'_> {
             package_name: ast::StoreStr::EMPTY,
             is_entry_point: false,
             on_load_decides_html_import: false,
-            loader_was_asked_for: false,
         }
     }
 }
@@ -604,7 +600,6 @@ pub mod parse_worker {
             package_name: ast::StoreStr::EMPTY,
             is_entry_point: false,
             on_load_decides_html_import: false,
-            loader_was_asked_for: false,
         };
         let source = Source {
             path: bun_paths::fs::Path {

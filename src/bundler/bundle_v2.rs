@@ -476,6 +476,8 @@ pub mod bv2_impl {
         #[derive(Copy, Clone)]
         pub struct CacheEntry {
             pub kind: CacheKind,
+            /// False when the module was made with another loader than the import asks for.
+            pub exact: bool,
         }
         /// INTERNAL_PREFIX ++ "/asset" = "/_bun/asset".
         pub(crate) const ASSET_PREFIX: &str = "/_bun/asset";
@@ -2484,7 +2486,7 @@ pub mod bv2_impl {
             };
             self.increment_scan_counter();
             let source_index = Index::source(self.graph.input_files.len() as u32);
-            let (loader, flags) = self.requested_file_loader(&result.path_pair.primary, loader);
+            let loader = self.requested_file_loader(&result.path_pair.primary, loader);
 
             let path = self.path_with_pretty_initialized(&result.path_pair.primary, target)?;
             path.assert_pretty_is_valid();
@@ -2502,7 +2504,6 @@ pub mod bv2_impl {
                 },
                 loader,
                 side_effects: result.primary_side_effects_data,
-                flags,
                 ..Default::default()
             })?;
             let mut task = Box::new(ParseTask::init(&result, path, source_index, self));
@@ -2532,23 +2533,12 @@ pub mod bv2_impl {
         }
 
         /// The dev server passes `Loader::Html` for the html file of a route, whose extension need not be `.html`, and
-        /// the loader that the imports of a file ask for: see `ImportRecordFlags::ASKS_FOR_LOADER`. The flags say
-        /// whether that is another loader than the one of the path.
-        fn requested_file_loader(
-            &self,
-            path: &Fs::Path<'_>,
-            loader: Option<Loader>,
-        ) -> (Loader, crate::Graph::InputFileFlags) {
-            use crate::Graph::InputFileFlags;
-            let path_loader = path
-                .loader(&self.transpiler.options.loaders)
-                .unwrap_or(Loader::File);
-            match loader {
-                Some(loader) if loader != path_loader => {
-                    (loader, InputFileFlags::LOADER_WAS_ASKED_FOR)
-                }
-                _ => (path_loader, InputFileFlags::empty()),
-            }
+        /// the loader that the imports of a file ask for: see `ImportRecordFlags::ASKS_FOR_LOADER`.
+        fn requested_file_loader(&self, path: &Fs::Path<'_>, loader: Option<Loader>) -> Loader {
+            loader.unwrap_or_else(|| {
+                path.loader(&self.transpiler.options.loaders)
+                    .unwrap_or(Loader::File)
+            })
         }
 
         /// `loader`: see `requested_file_loader`.
@@ -2597,7 +2587,7 @@ pub mod bv2_impl {
             self.increment_scan_counter();
             let source_index = Index::source(self.graph.input_files.len() as u32);
 
-            let (loader, flags) = self.requested_file_loader(path, loader);
+            let loader = self.requested_file_loader(path, loader);
 
             let path = self.path_with_pretty_initialized(path, target)?;
             path.assert_pretty_is_valid();
@@ -2616,7 +2606,6 @@ pub mod bv2_impl {
                 },
                 loader,
                 side_effects,
-                flags,
                 ..Default::default()
             })?;
             let task_path = self.parse_task_path(result, path, target);
@@ -5508,6 +5497,7 @@ pub mod bv2_impl {
             let last_error = this.resolve_import_records(
                 &mut ResolveImportRecordCtx {
                     import_records: &mut result.ast.import_records,
+                    records_before: &[],
                     source: &result.source,
                     loader: result.loader,
                     target,
@@ -5605,6 +5595,8 @@ pub mod bv2_impl {
 
     pub(crate) struct ResolveImportRecordCtx<'r, 'a> {
         pub(crate) import_records: &'r mut [ImportRecord<'a>],
+        /// The records of the file that come before `import_records`, when a pass visits one record alone.
+        pub(crate) records_before: &'r [ImportRecord<'a>],
         pub(crate) source: &'r bun_ast::Source<'a>,
         pub(crate) loader: Loader,
         pub(crate) target: options::Target,
@@ -5676,7 +5668,9 @@ pub mod bv2_impl {
             let mut last_error: Option<Error> = None;
             let for_dev_server = self.dev_server.is_some();
 
-            'outer: for (i, import_record) in ctx.import_records.iter_mut().enumerate() {
+            'outer: for i in 0..ctx.import_records.len() {
+                let (earlier_records, rest) = ctx.import_records.split_at_mut(i);
+                let import_record = &mut rest[0];
                 if !only_selected_record(only_records, i) {
                     continue;
                 }
@@ -6185,10 +6179,7 @@ pub mod bv2_impl {
                         .loader(&self.transpiler_for_target(target).options.loaders)
                         .unwrap_or(Loader::File);
                     let asked = super::loader_of_import(loader, import_record, path_loader);
-                    // package.json and tsconfig.json are jsonc by default, which reads all that json reads.
-                    if asked != path_loader
-                        && !(asked == Loader::Json && path_loader == Loader::Jsonc)
-                    {
+                    if asked != path_loader {
                         import_record.loader = Some(asked);
                         import_record
                             .flags
@@ -6235,21 +6226,35 @@ pub mod bv2_impl {
 
                         // An onResolve callback can name a module that the watcher never reports: the cache cannot tell when it is stale.
                         if !matches!(ctx.plugin_answer, PluginAnswer::Path(_))
-                            && let Some(entry) = dev_server.is_file_cached(
-                                path.text,
-                                bake_graph,
-                                source.path.key_for_incremental_graph(),
-                                request,
-                            )
+                            && let Some(entry) =
+                                dev_server.is_file_cached(path.text, bake_graph, request)
+                            // The first import of a module in a file decides its loader, as it does for a new module.
+                            && (entry.exact
+                                || ctx.records_before.iter().chain(&*earlier_records).any(|earlier| {
+                                    earlier.path.text == path.text
+                                        && !earlier.flags.intersects(
+                                            bun_ast::ImportRecordFlags::IS_UNUSED
+                                                | bun_ast::ImportRecordFlags::WAS_UNRESOLVED
+                                                | bun_ast::ImportRecordFlags::IS_EXTERNAL,
+                                        )
+                                })
+                                || !dev_server.bundle_again_for_import(
+                                    path.text,
+                                    bake_graph,
+                                    source.path.key_for_incremental_graph(),
+                                    request,
+                                ))
                         {
                             let rel = bun_paths::Path::relative(
                                 Fs::FileSystem::get().top_level_dir(),
                                 path.text,
                             )
                             .into_portable();
-                            // A cached JSON or text module is also an `Asset`, but it has no asset URL.
+                            // A cached JSON or text module is also an `Asset`, but it has no asset URL. Neither has the
+                            // current version of a file that another import keeps a module.
                             if loader == Loader::Html
                                 && entry.kind == bake_types::CacheKind::Asset
+                                && entry.exact
                                 && let Some(hash) = dev_server.asset_hash(path.text)
                             {
                                 // Overload `path.text` to point to the final URL
@@ -6363,7 +6368,6 @@ pub mod bv2_impl {
                 resolve_task.jsx.development = jsx_development;
 
                 resolve_task.loader = Some(import_record_loader);
-                resolve_task.loader_was_asked_for = request.is_some();
                 if let Some(secondary) = &resolve_result.path_pair.secondary {
                     if !secondary.is_disabled
                         && !core::ptr::eq(secondary, path)
@@ -6436,11 +6440,6 @@ pub mod bv2_impl {
                             bun_alloc::AstAlloc::vec()
                         },
                         key_loader,
-                        flags: if new_task.loader_was_asked_for {
-                            crate::Graph::InputFileFlags::LOADER_WAS_ASKED_FOR
-                        } else {
-                            Default::default()
-                        },
                         ..Default::default()
                     };
 
@@ -6637,20 +6636,24 @@ pub mod bv2_impl {
                 }
             };
 
-            let (pass_records, only_records): (&mut [ImportRecord<'a>], Option<&[u32]>) =
-                match answered {
-                    // The plugins answered one record: the pass visits it alone.
-                    Some(i) => (
-                        core::slice::from_mut(&mut import_records.as_mut_slice()[i]),
-                        None,
-                    ),
-                    None => (import_records.as_mut_slice(), Some(records)),
-                };
+            let (records_before, pass_records, only_records): (
+                &[ImportRecord<'a>],
+                &mut [ImportRecord<'a>],
+                Option<&[u32]>,
+            ) = match answered {
+                // The plugins answered one record: the pass visits it alone.
+                Some(i) => {
+                    let (before, rest) = import_records.as_mut_slice().split_at_mut(i);
+                    (before, core::slice::from_mut(&mut rest[0]), None)
+                }
+                None => (&[], import_records.as_mut_slice(), Some(records)),
+            };
             // One queue serves every late pass: most of them add no module, or one.
             let mut resolve_queue = core::mem::take(&mut self.late_resolve_queue);
             let last_error = self.resolve_import_records(
                 &mut ResolveImportRecordCtx {
                     import_records: pass_records,
+                    records_before,
                     source: &source,
                     loader,
                     target,
