@@ -1748,8 +1748,9 @@ impl Graphs {
         if file.html_route_bundle_index.is_some() {
             return Some(Loader::Html);
         }
-        // What the module has. An import does not change a file between a stylesheet and a module:
-        // the code of the files that import it depends on which of the two it is.
+        // What the module has. The code of a file that imports a stylesheet is not the code for an
+        // import of a module, so a file changes between the two only in a bundle that has every
+        // file that imports it: the save of a module that is not JavaScript.
         let built = file.built.asked();
         if file.kind == FileKind::Css {
             return built;
@@ -1779,7 +1780,7 @@ impl Graphs {
             // The module of a file that nothing imports stays as it is. A barrel file can still
             // import it: an import that the barrel optimization defers has no edge.
             None => built,
-            Some(Some(Loader::Css)) if file.kind != FileKind::Unknown => built,
+            Some(Some(Loader::Css)) if file.kind == FileKind::Js => built,
             Some(request) => request,
         }
     }
@@ -1816,7 +1817,7 @@ impl Graphs {
         let graph = self.as_ref();
         let module = graph.get_file_by_index(file);
         debug_assert!(!module.built.is(request));
-        // See `rebundle_loader` for the stylesheet.
+        // See `rebundle_loader` for the stylesheet: this bundle does not have every importer.
         if (module.kind == FileKind::Css) != request_is_css || self.has_role(router, file) {
             return false;
         }

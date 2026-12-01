@@ -422,50 +422,57 @@ devTest("editing a stylesheet that a route imports with the css loader from a fi
     expect(await route()).toEqual({ page: "second", styles: [expect.stringContaining("color: green")] });
   },
 });
-devTest("an import that drops its text type keeps the text module of a stylesheet until the stylesheet is saved", {
-  files: {
-    "index.html": emptyHtmlFile({
-      scripts: ["index.ts"],
-      body: `<h1>hello world</h1>`,
-    }),
-    "index.ts": `
-      import "./a.ts";
-      import "./b.ts";
-    `,
-    "a.ts": `
-      import text from "./styles.css" with { type: "text" };
-      console.log("a:" + typeof text);
-    `,
-    "b.ts": `
-      import text from "./styles.css" with { type: "text" };
-      console.log("b:" + typeof text);
-    `,
-    "styles.css": `h1 { color: red; }`,
-  },
-  async test(dev) {
-    await using c = await dev.client("/");
-    await c.expectMessage("a:string", "b:string");
+// The code of a file that imports a stylesheet is not the code for an import of a module. An import that asks for a
+// stylesheet where the file is a text module keeps that module, because its save gives new code to that file only.
+// A save of the text file bundles every file that imports it, and makes the stylesheet.
+for (const [file, asText, asStylesheet] of [
+  ["styles.css", ` with { type: "text" }`, ""],
+  ["theme.txt", "", ` with { type: "css" }`],
+] as const) {
+  const text = (name: string) => `
+    import text from "./${file}"${asText};
+    console.log("${name}:" + typeof text);
+  `;
+  const stylesheet = (name: string) => `
+    import "./${file}"${asStylesheet};
+    console.log("${name}:stylesheet");
+  `;
+  devTest(`the imports of the text of ${file} ask for a stylesheet, and the file is saved`, {
+    files: {
+      "index.html": emptyHtmlFile({
+        scripts: ["index.ts"],
+        body: `<h1>hello world</h1>`,
+      }),
+      "index.ts": `
+        import "./a.ts";
+        import "./b.ts";
+      `,
+      "a.ts": text("a"),
+      "b.ts": text("b"),
+      [file]: `h1 { color: red; }`,
+    },
+    async test(dev) {
+      await using c = await dev.client("/");
+      await c.expectMessage("a:string", "b:string");
 
-    // The code of a file that imports a stylesheet is not the code for an import of a module. The file that is
-    // saved is the only one that gets new code, so the module of the other file has to stay.
-    await c.expectReload(async () => {
-      await dev.write("a.ts", `import "./styles.css";\nconsole.log("a:stylesheet");`);
-    });
-    await c.expectMessage("a:stylesheet", "b:string");
-    await c.expectReload(async () => {
-      await dev.write("b.ts", `import "./styles.css";\nconsole.log("b:stylesheet");`);
-    });
-    await c.expectMessage("a:stylesheet", "b:stylesheet");
-    await c.style("h1").notFound();
+      await c.expectReload(async () => {
+        await dev.write("a.ts", stylesheet("a"));
+      });
+      await c.expectMessage("a:stylesheet", "b:string");
+      await c.expectReload(async () => {
+        await dev.write("b.ts", stylesheet("b"));
+      });
+      await c.expectMessage("a:stylesheet", "b:stylesheet");
+      await c.style("h1").notFound();
 
-    // A save of the file bundles every file that imports it.
-    await c.expectReload(async () => {
-      await dev.write("styles.css", `h1 { color: blue; }`);
-    });
-    await c.expectMessage("a:stylesheet", "b:stylesheet");
-    await c.style("h1").color.expect.toBe("#00f");
-  },
-});
+      await c.expectReload(async () => {
+        await dev.write(file, `h1 { color: blue; }`);
+      });
+      await c.expectMessage("a:stylesheet", "b:stylesheet");
+      await c.style("h1").color.expect.toBe("#00f");
+    },
+  });
+}
 devTest("a stylesheet with another extension stays one when a stylesheet that it imports is deleted", {
   files: {
     "index.html": emptyHtmlFile({
@@ -549,6 +556,51 @@ devTest("an image that a stylesheet references and a script imports as text stay
       await dev.write("bun.png", image);
       const url = await imageUrl();
       // As a text module, the image is a "data:text/plain" url in the stylesheet.
+      expect(url.slice(0, 16)).not.toBe("data:text/plain;");
+      await dev.fetch(url).expectFile(image);
+    }
+  },
+});
+devTest("an image that a stylesheet of a route references and browser code imports as text stays an asset", {
+  framework: {
+    fileSystemRouterTypes: [
+      { root: "routes", style: "nextjs-pages", serverEntryPoint: "./server.ts", clientEntryPoint: "./client.ts" },
+    ],
+  },
+  files: {
+    "server.ts": `
+      export function render(request, meta) {
+        return Response.json({ page: meta.pageModule.default(), styles: meta.styles });
+      }
+    `,
+    "client.ts": `
+      import "bun:bake/client";
+      import text from "./bun.png" with { type: "text" };
+      console.log(typeof text);
+    `,
+    "routes/index.ts": `
+      import "../styles.css";
+      export default () => "page";
+    `,
+    "styles.css": `
+      body {
+        background-image: url(./bun.png);
+      }
+    `,
+    "bun.png": imageFixtures.bun,
+  },
+  async test(dev) {
+    // The url that the stylesheet of the route has for the image.
+    const imageUrl = async () => {
+      const { styles } = await dev.fetch("/").json();
+      const stylesheet = await (await dev.fetch(styles[0])).text();
+      return stylesheet.match(/url\(["']?([^"')]+)["']?\)/)![1];
+    };
+    // The stylesheet is in the browser graph, and the file that imports it is in the server graph.
+    expect((await dev.fetch("/").json()).page).toBe("page");
+    for (const image of [imageFixtures.bun2, imageFixtures.bun]) {
+      await dev.write("bun.png", image);
+      const url = await imageUrl();
       expect(url.slice(0, 16)).not.toBe("data:text/plain;");
       await dev.fetch(url).expectFile(image);
     }

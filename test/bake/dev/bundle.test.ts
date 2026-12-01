@@ -1383,6 +1383,8 @@ const importAttributeSequences: [name: string, start: Partial<Shape>, ...steps: 
     [{ a: "plain" }, "typed"], [{ b: "plain" }, "plain"], [save, "plain"]],
   ["the second importer, which asks for no type, removes its import", { b: "typed" },
     [{ a: "plain" }, "typed"], [{ a: "no" }, "typed"], [save, "typed"]],
+  ["the importers change places in one batch", { b: "typed" },
+    [{ a: "plain" }, "typed"], [{ a: "typed", b: "plain" }, "typed"], [save, "plain"]],
   // Nothing bundles the file when the import that it has its module for goes away. The next save of the importer
   // that is left, or of the file, makes the module that this importer asks for.
   ["the first importer removes its import, the second asks for no type", { b: "typed" },
@@ -1719,9 +1721,16 @@ devTest("a module whose two imports of a file ask for two loaders keeps one modu
         await dev.patch("src/index.ts", { find: /"\d /, replace: `"${marker} ` });
       });
       seen.push((await c.getStringMessage()).slice(2));
+      // A save of the file takes the loader of its extension, as for two modules that ask for two loaders.
+      if (marker === "2") {
+        await c.expectReload(async () => {
+          await dev.write("src/data.json", `{"a":2}`);
+        });
+        seen.push((await c.getStringMessage()).slice(2));
+      }
     }
     // The import with the type used to make its module again at every second save.
-    expect(seen).toEqual(Array(4).fill(seen[0]));
+    expect(seen).toEqual(Array(5).fill("object object"));
   },
 });
 devTest("an accepted hot update keeps the text loader of a saved file", {
