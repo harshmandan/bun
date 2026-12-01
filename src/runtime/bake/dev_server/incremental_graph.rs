@@ -348,7 +348,7 @@ pub(crate) struct IncrementalGraph<const SIDE: bake::Side> {
     pub(crate) edges: Vec<Edge<SIDE>>,
     /// Freed edge slots for reuse by `new_edge`.
     pub(crate) edges_free_list: Vec<EdgeIndex>,
-    /// Set by the first `Edge::request` or `Built::Asked`: see `Graphs::has_requests`.
+    /// Set by the first `Edge::request`: see `Graphs::has_requests`.
     pub(crate) has_requests: bool,
     // ── per-bundle scratch (`current_chunk_*`) ─────────────────────────
     /// Total byte length of the current JS chunk being assembled.
@@ -663,7 +663,6 @@ impl DevServer {
             Some(ssr) if is_ssr_graph => Some(ctx.built(index, &ssr.options.loaders)),
             _ => Some(ctx.built(index, &self.server_transpiler.options.loaders)),
         };
-        graph.has_requests |= matches!(built, Some(Built::Asked(_)));
         let f = &mut graph.bundled_files.values_mut()[file_index.get() as usize];
         let result = &mut self.graphs.incremental_result;
         if !found_existing {
@@ -807,12 +806,10 @@ impl DevServer {
             }
         };
 
-        let built = ctx.built(index, &self.client_transpiler.options.loaders);
-        graph.has_requests |= matches!(built, Built::Asked(_));
         graph.bundled_files.values_mut()[file_index.get() as usize] = File {
             kind: new_content.kind(),
             failed: false,
-            built,
+            built: ctx.built(index, &self.client_transpiler.options.loaders),
             is_rsc: false,
             is_ssr: false,
             is_client_component_boundary: false,
@@ -1889,8 +1886,9 @@ impl Graphs {
             && (route.file_page == id || route.file_layout == id)
     }
 
-    /// See `IncrementalGraph::has_requests`. False until an import asks for a loader that is not
-    /// the loader of a path: every module then has the loader of its path or of an `onLoad` plugin.
+    /// False until an import asks for a loader that is not the loader of a path. A bundle by
+    /// path then takes the loader of the path, as it does for the graphs of a project with no
+    /// such import. A stylesheet has its imports in the graph of the file that imports it.
     pub(crate) fn has_requests(&self) -> bool {
         self.client.has_requests || self.server.has_requests
     }
