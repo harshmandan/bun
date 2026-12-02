@@ -473,6 +473,38 @@ for (const [file, asText, asStylesheet] of [
     },
   });
 }
+devTest("a text module that becomes a stylesheet in a hot update is a stylesheet of the page", {
+  files: {
+    "index.html": emptyHtmlFile({
+      scripts: ["index.ts"],
+      body: `<h1>hello world</h1>`,
+    }),
+    "index.ts": `
+      import text from "./theme.txt";
+      globalThis.read = () => typeof text;
+      import.meta.hot.accept();
+    `,
+    "theme.txt": `h1 { color: red; }`,
+  },
+  async test(dev) {
+    await using c = await dev.client("/");
+    expect(await c.js<string>`read()`).toBe("string");
+    await dev.write(
+      "index.ts",
+      `
+        import "./theme.txt" with { type: "css" };
+        globalThis.read = () => "stylesheet";
+        import.meta.hot.accept();
+      `,
+    );
+    expect(await c.js<string>`read()`).toBe("stylesheet");
+    await c.style("h1").notFound();
+
+    // The save bundles index.ts too, which accepts the update: the page is not loaded again.
+    await dev.write("theme.txt", `h1 { color: blue; }`);
+    await c.style("h1").color.expect.toBe("#00f");
+  },
+});
 devTest("a saved script stays a module when its import asks for a stylesheet", {
   files: {
     "index.html": emptyHtmlFile({ scripts: ["index.ts"] }),

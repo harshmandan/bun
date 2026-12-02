@@ -754,6 +754,7 @@ impl DevServer {
         let (file_index, _) = graph.get_or_put_chunk_file(ctx, index, &content)?;
 
         let File {
+            kind: old_kind,
             failed,
             html_route_bundle_index,
             ..
@@ -806,6 +807,9 @@ impl DevServer {
             }
         };
 
+        // The stylesheets of a page change with no change of an edge.
+        self.graphs.incremental_result.had_adjusted_edges |=
+            (old_kind == FileKind::Css) != (new_content.kind() == FileKind::Css);
         graph.bundled_files.values_mut()[file_index.get() as usize] = File {
             kind: new_content.kind(),
             failed: false,
@@ -1798,8 +1802,9 @@ impl Graphs {
     /// Whether the module of `file` is made again for an import in `importer` that asks for
     /// `request`, which is not what the module was made with. The graph has one module for each
     /// path, so the module stays when it is not this import's alone to choose: the file has a
-    /// role, the change is between a stylesheet and a module, or another import of the file asks
-    /// for something else. The import then gets the module that is there.
+    /// role, the change is between a stylesheet and a module, nothing imports `importer`, or
+    /// another import of the file asks for something else. The import then gets the module that
+    /// is there.
     pub(crate) fn import_changes_loader<const SIDE: Side>(
         &self,
         router: &FrameworkRouter,
@@ -1819,6 +1824,9 @@ impl Graphs {
             return false;
         }
         let importer = graph.get_file_index(importer);
+        if importer.is_some_and(|importer| !self.is_in_use(router, importer)) {
+            return false;
+        }
         let mut it = graph.edge_lists[file.get() as usize].first_dep;
         while let Some(edge_index) = it {
             let edge = &graph.edges[edge_index.get() as usize];

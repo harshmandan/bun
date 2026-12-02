@@ -319,6 +319,8 @@ fn finalize_bundle_inner(
     };
 
     let quoted_source_contents = result.linker_graph.files.items_quoted_source_contents();
+    // Both passes set it: a file that starts or stops being a stylesheet, and an edge that comes or goes.
+    dev.graphs.incremental_result.had_adjusted_edges = false;
     // Pass 1, update the graph's nodes, resolving every bundler source
     // index into its `IncrementalGraph(...).FileIndex`
     let js_chunk = &chunks[0];
@@ -592,8 +594,6 @@ fn finalize_bundle_inner(
         0
     })?;
     ctx.server_seen_bit_set = DynamicBitSet::init_empty(dev.graphs.server.bundled_files.len())?;
-
-    dev.graphs.incremental_result.had_adjusted_edges = false;
 
     dev.prepare_and_log_resolution_failures()?;
     dev.report_html_routes_without_html()?;
@@ -918,8 +918,8 @@ fn finalize_bundle_inner(
             }
             w_int!(i32, i32::try_from(i).expect("int cast"));
 
-            // If no edges were changed, then it is impossible to
-            // change the list of CSS files.
+            // The list of CSS files is the same when no edge changed and no
+            // file started or stopped being a stylesheet.
             if had_adjusted_edges {
                 ctx.gts.clear();
                 dev.graphs.client.current_css_files.clear();
