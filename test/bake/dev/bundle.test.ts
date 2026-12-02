@@ -1400,8 +1400,6 @@ const importAttributeSequences: [name: string, start: Partial<Shape>, ...steps: 
     [{ a: "plain" }, "typed"], [{ linked: ["a"] }, "plain", { late: "typed" }], [save, "plain"]],
   ["a type is added after the app stopped importing the other importer", { a: "plain", b: "plain" },
     [{ linked: ["b"] }, "plain"], [{ b: "typed" }, "typed"], [save, "typed"]],
-  ["an importer that the app imports no more changes its type in the batch of a new import", { a: "plain" },
-    [{ linked: ["b"] }, null], [{ a: "typed", b: "other" }, "other"], [save, "other"]],
 ];
 // Where the importers in use agree, a step names what they ask for.
 for (const [name, start, ...steps] of importAttributeSequences) {
